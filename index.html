@@ -45,6 +45,7 @@
     }
     .day-link { display:inline-block; padding:.35rem .8rem; margin-bottom:.5rem; border:1px solid #666; border-radius:4px; color:#eee; text-decoration:none; }
     .plot { position:relative; }
+    #hourReading { min-height:1.5em; color:#ffcf72; font-variant-numeric:tabular-nums; }
     .plot canvas { box-sizing:border-box; }
     .day .live-only, .day .log-title, .day .log-scroll, .day .data-panel, .day .data-indicator { display:none; }
     .day canvas { cursor:crosshair; }
@@ -134,6 +135,7 @@
   <div class="main">
     <div class="chart-wrap">
       <a class="day-link live-only" href="?view=day" target="_blank" rel="noopener">24 часа</a>
+      <div class="live-only" id="hourReading"></div>
       <div class="plot">
         <canvas id="chart" width="860" height="280"></canvas>
         <span id="guide" hidden></span><span id="sample" hidden></span><span id="tip" hidden></span>
@@ -167,7 +169,7 @@
     const ctx = chartEl.getContext("2d");
     const dayView = new URLSearchParams(location.search).get("view") === "day";
     const periodLabel = dayView ? "Последние 24 часа" : "Последний час";
-    let dayPlot;
+    let activePlot, hoverPosition;
 
     function setDataIndicator(on) {
       clearTimeout(dataExpiryTimer);
@@ -208,6 +210,8 @@
       ctx.fillRect(0, 0, w, h);
 
       if (!points.length) {
+        activePlot = null;
+        hideCursor();
         ctx.fillStyle = "#666";
         ctx.font = "14px system-ui, sans-serif";
         ctx.fillText("Нет данных для графика", padL, h / 2);
@@ -277,16 +281,22 @@
       chartCaptionEl.textContent =
         periodLabel + ": " + points.length +
         " · последнее: " + last.toFixed(2);
-      if (dayView) dayPlot = {points, start, end, yMin, yMax, padL, padT, plotW, plotH};
+      activePlot = {points, start, end, yMin, yMax, padL, padT, plotW, plotH};
+      if (hoverPosition) inspectPoint(hoverPosition);
     }
 
     const guide = document.getElementById("guide");
     const sample = document.getElementById("sample");
     const tip = document.getElementById("tip");
-    function hideCursor() { guide.hidden = sample.hidden = tip.hidden = true; }
+    const hourReading = document.getElementById("hourReading");
+    function hideCursor() {
+      guide.hidden = sample.hidden = tip.hidden = true;
+      hoverPosition = null;
+      hourReading.textContent = "";
+    }
     function inspectPoint(event) {
-      if (!dayPlot) return;
-      const {points, start, end, yMin, yMax, padL, padT, plotW, plotH} = dayPlot;
+      if (!activePlot) return;
+      const {points, start, end, yMin, yMax, padL, padT, plotW, plotH} = activePlot;
       const rect = chartEl.getBoundingClientRect();
       const sx = chartEl.clientWidth / chartEl.width, sy = chartEl.clientHeight / chartEl.height;
       const left = chartEl.clientLeft, top = chartEl.clientTop;
@@ -299,13 +309,20 @@
         if (points[mid].ts < ts) lo = mid + 1; else hi = mid;
       }
       const p = lo && ts - points[lo-1].ts < points[lo].ts - ts ? points[lo-1] : points[lo];
-      guide.hidden = sample.hidden = tip.hidden = false;
+      hoverPosition = {clientX:event.clientX, clientY:event.clientY};
+      guide.hidden = sample.hidden = false;
       guide.style.left = (left + x * sx) + "px";
       guide.style.top = (top + padT * sy) + "px";
       guide.style.height = (plotH * sy) + "px";
       sample.style.left = (left + (padL + (p.ts-start) / (end-start) * plotW) * sx) + "px";
       sample.style.top = (top + (padT + (yMax-p.flow) / (yMax-yMin) * plotH) * sy) + "px";
-      tip.textContent = fmtTime(p.ts) + " · Расход: " + p.flow.toFixed(2);
+      const reading = fmtTime(p.ts) + " · Расход: " + p.flow.toFixed(2);
+      if (!dayView) {
+        hourReading.textContent = reading;
+        return;
+      }
+      tip.hidden = false;
+      tip.textContent = reading;
       tip.style.left = Math.max(0, Math.min(left + x*sx + 10, rect.width-tip.offsetWidth)) + "px";
       tip.style.top = Math.max(0, top + y*sy - tip.offsetHeight - 8) + "px";
     }
@@ -324,9 +341,6 @@
           .sort((a,b) => a.ts-b.ts);
         drawChart({points, start, end});
         statusEl.textContent = "Снимок на " + fmtTime(end) + " · без обновления";
-        chartEl.addEventListener("pointermove", inspectPoint);
-        chartEl.addEventListener("pointerleave", hideCursor);
-        window.addEventListener("resize", hideCursor);
       } catch (e) { statusEl.textContent = "Ошибка: " + e.message; }
     }
 
@@ -404,6 +418,10 @@
       }
     }
 
+    chartEl.addEventListener("pointermove", inspectPoint);
+    chartEl.addEventListener("pointerleave", hideCursor);
+    chartEl.addEventListener("pointercancel", hideCursor);
+    window.addEventListener("resize", hideCursor);
     if (dayView) loadDay(); else refresh();
   </script>
 </body>
