@@ -43,6 +43,15 @@
       flex: 1;
       min-width: 0;
     }
+    .day-link { display:inline-block; padding:.35rem .8rem; margin-bottom:.5rem; border:1px solid #666; border-radius:4px; color:#eee; text-decoration:none; }
+    .plot { position:relative; }
+    .plot canvas { box-sizing:border-box; }
+    .day .live-only, .day .log-title, .day .log-scroll, .day .data-panel, .day .data-indicator { display:none; }
+    .day canvas { cursor:crosshair; }
+    #guide, #sample, #tip { position:absolute; pointer-events:none; }
+    #guide { width:1px; background:#ffcf72; }
+    #sample { width:8px; height:8px; border-radius:50%; background:#ffcf72; transform:translate(-50%,-50%); }
+    #tip { background:#222; border:1px solid #aaa; border-radius:3px; padding:4px; font:13px system-ui; }
     canvas {
       display: block;
       width: 100%;
@@ -124,8 +133,12 @@
 
   <div class="main">
     <div class="chart-wrap">
-      <canvas id="chart" width="860" height="280"></canvas>
-      <p class="chart-caption" id="chartCaption">График: до 1000 точек</p>
+      <a class="day-link live-only" href="?view=day" target="_blank" rel="noopener">24 часа</a>
+      <div class="plot">
+        <canvas id="chart" width="860" height="280"></canvas>
+        <span id="guide" hidden></span><span id="sample" hidden></span><span id="tip" hidden></span>
+      </div>
+      <p class="chart-caption" id="chartCaption">Последний час</p>
       <div class="log-title">Сырые строки</div>
       <div class="log-scroll" id="logScroll">
         <div class="empty">Нет строк</div>
@@ -144,7 +157,6 @@
   </div>
 
   <script>
-    const MAX_CHART_POINTS = 1000;
     const dataIndicatorEl = document.getElementById("dataIndicator");
     let dataExpiryTimer;
     const statusEl = document.getElementById("status");
@@ -153,6 +165,9 @@
     const dataScrollEl = document.getElementById("dataScroll");
     const logScrollEl = document.getElementById("logScroll");
     const ctx = chartEl.getContext("2d");
+    const dayView = new URLSearchParams(location.search).get("view") === "day";
+    const periodLabel = dayView ? "Последние 24 часа" : "Последний час";
+    let dayPlot;
 
     function setDataIndicator(on) {
       clearTimeout(dataExpiryTimer);
@@ -178,7 +193,7 @@
       });
     }
 
-    function drawChart(data) {
+    function drawChart({points, start, end}) {
       const w = chartEl.width;
       const h = chartEl.height;
       const padL = 52;
@@ -192,15 +207,14 @@
       ctx.fillStyle = "#1a1a1a";
       ctx.fillRect(0, 0, w, h);
 
-      if (!data.length) {
+      if (!points.length) {
         ctx.fillStyle = "#666";
         ctx.font = "14px system-ui, sans-serif";
         ctx.fillText("Нет данных для графика", padL, h / 2);
-        chartCaptionEl.textContent = "График: до " + MAX_CHART_POINTS + " точек";
+        chartCaptionEl.textContent = periodLabel;
         return;
       }
 
-      const points = data.slice(-MAX_CHART_POINTS);
       let yMin = points[0].flow;
       let yMax = points[0].flow;
       for (const p of points) {
@@ -241,24 +255,79 @@
       ctx.lineJoin = "round";
       ctx.beginPath();
       for (let i = 0; i < points.length; i++) {
-        const x = padL + (plotW * i) / Math.max(points.length - 1, 1);
+        const x = padL + plotW * (points[i].ts - start) / (end - start);
         const y = padT + plotH * (1 - (points[i].flow - yMin) / (yMax - yMin));
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
+        if (points.length === 1) {
+          ctx.fillStyle = ctx.strokeStyle;
+          ctx.fillRect(x - 2, y - 2, 4, 4);
+        }
       }
       ctx.stroke();
 
       ctx.fillStyle = "#aaa";
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
-      ctx.fillText(fmtTimeShort(points[0].ts), padL, h - padB + 8);
+      ctx.fillText(fmtTimeShort(start), padL, h - padB + 8);
       ctx.textAlign = "right";
-      ctx.fillText(fmtTimeShort(points[points.length - 1].ts), w - padR, h - padB + 8);
+      ctx.fillText(fmtTimeShort(end), w - padR, h - padB + 8);
 
       const last = points[points.length - 1].flow;
       chartCaptionEl.textContent =
-        "На графике: " + points.length + " из " + data.length +
+        periodLabel + ": " + points.length +
         " · последнее: " + last.toFixed(2);
+      if (dayView) dayPlot = {points, start, end, yMin, yMax, padL, padT, plotW, plotH};
+    }
+
+    const guide = document.getElementById("guide");
+    const sample = document.getElementById("sample");
+    const tip = document.getElementById("tip");
+    function hideCursor() { guide.hidden = sample.hidden = tip.hidden = true; }
+    function inspectPoint(event) {
+      if (!dayPlot) return;
+      const {points, start, end, yMin, yMax, padL, padT, plotW, plotH} = dayPlot;
+      const rect = chartEl.getBoundingClientRect();
+      const sx = chartEl.clientWidth / chartEl.width, sy = chartEl.clientHeight / chartEl.height;
+      const left = chartEl.clientLeft, top = chartEl.clientTop;
+      const x = (event.clientX - rect.left - left) / sx, y = (event.clientY - rect.top - top) / sy;
+      if (x < padL || x > padL + plotW || y < padT || y > padT + plotH) return hideCursor();
+      const ts = start + (x - padL) / plotW * (end - start);
+      let lo = 0, hi = points.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (points[mid].ts < ts) lo = mid + 1; else hi = mid;
+      }
+      const p = lo && ts - points[lo-1].ts < points[lo].ts - ts ? points[lo-1] : points[lo];
+      guide.hidden = sample.hidden = tip.hidden = false;
+      guide.style.left = (left + x * sx) + "px";
+      guide.style.top = (top + padT * sy) + "px";
+      guide.style.height = (plotH * sy) + "px";
+      sample.style.left = (left + (padL + (p.ts-start) / (end-start) * plotW) * sx) + "px";
+      sample.style.top = (top + (padT + (yMax-p.flow) / (yMax-yMin) * plotH) * sy) + "px";
+      tip.textContent = fmtTime(p.ts) + " · Расход: " + p.flow.toFixed(2);
+      tip.style.left = Math.max(0, Math.min(left + x*sx + 10, rect.width-tip.offsetWidth)) + "px";
+      tip.style.top = Math.max(0, top + y*sy - tip.offsetHeight - 8) + "px";
+    }
+
+    async function loadDay() {
+      document.body.classList.add("day");
+      document.title = "Расходомер: 24 часа";
+      chartCaptionEl.textContent = periodLabel;
+      try {
+        const response = await fetch("/api/readings", {cache:"no-store"});
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const serverTime = Date.parse(response.headers.get("Date"));
+        const end = Number.isFinite(serverTime) ? serverTime / 1000 + 0.999 : Date.now() / 1000;
+        const start = end - 86400;
+        const points = (await response.json()).filter(p => p.ts > start && p.ts <= end)
+          .sort((a,b) => a.ts-b.ts);
+        drawChart({points, start, end});
+        statusEl.textContent = "Снимок на " + fmtTime(end) + " · без обновления";
+        chartEl.addEventListener("pointermove", inspectPoint);
+        chartEl.addEventListener("pointerleave", hideCursor);
+        window.addEventListener("resize", hideCursor);
+      } catch (e) { statusEl.textContent = "Ошибка: " + e.message; }
     }
 
     function renderList(data) {
@@ -305,7 +374,7 @@
       const requestStarted = performance.now();
       try {
         const responses = await Promise.all([
-          fetch("/api/readings", { cache: "no-store" }),
+          fetch("/api/readings/hour", { cache: "no-store" }),
           fetch("/api/logs", { cache: "no-store" }),
           fetch("/api/status", { cache: "no-store" })
         ]);
@@ -321,11 +390,11 @@
         }
         statusEl.textContent =
           "Сырых строк: " + logs.length +
-          " · валидных значений: " + data.length +
+          " · сохранено показаний: " + data.total +
           " · обновлено " + new Date().toLocaleTimeString("ru-RU");
 
         drawChart(data);
-        renderList(data);
+        renderList(data.points.slice(-1000));
         renderLogs(logs);
       } catch (e) {
         setDataIndicator(false);
@@ -335,7 +404,7 @@
       }
     }
 
-    refresh();
+    if (dayView) loadDay(); else refresh();
   </script>
 </body>
 </html>
