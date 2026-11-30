@@ -4,6 +4,7 @@ import binascii
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -11,6 +12,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import islice
 from logging.handlers import TimedRotatingFileHandler
 from threading import Lock
 from urllib.parse import urlparse
@@ -27,7 +29,7 @@ readings = deque(maxlen=MAX_READINGS)
 modem_logs = deque(maxlen=MAX_LOG_LINES)
 DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_FILE = os.path.join(DIR, "server_errors.log")
-MEASUREMENT_RE = re.compile(r"ts=([0-9]{1,12}\.[0-9]{3});(-?[0-9]{1,4}\.[0-9]{2})")
+MEASUREMENT_RE = re.compile(r"ts=([0-9]+\.[0-9]+);[ \t]*(-?[0-9]+\.[0-9]{2})[ \t]*;")
 BEGIN_RE = re.compile(rb"^@BEGIN@ ([1-9][0-9]{0,9})\n", re.MULTILINE)
 WS_LIMIT = 8192
 WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -50,7 +52,7 @@ log = setup_logging()
 
 
 def parse_line(line):
-    match = MEASUREMENT_RE.fullmatch(line)
+    match = MEASUREMENT_RE.match(line)
     if not match:
         return None
 
@@ -59,7 +61,8 @@ def parse_line(line):
     if not 0 < ts < 253402300800:
         return None
 
-    return ts, float(match.group(2))
+    flow = float(match.group(2))
+    return (ts, flow) if math.isfinite(flow) else None
 
 
 def store_stream_record(data, complete):
@@ -87,7 +90,7 @@ def process_packets(data, last_seq):
         body = data[marker.end():stop]
         seq = int(marker[1])
         valid_seq = last_seq < seq <= 0xffffffff
-        store_stream_record(body, valid_seq and body.endswith(b"\n") and body.count(b"\n") == 1)
+        store_stream_record(body, valid_seq)
         if valid_seq:
             last_seq = seq  # ACK means processed, including raw-only records.
     return last_seq
@@ -159,7 +162,7 @@ class Handler(BaseHTTPRequestHandler):
             for record in body.splitlines(keepends=True):
                 line = record.rstrip("\r\n")
                 new_logs.append({"ts": recv_ts, "recv_at": recv_at, "raw": line})
-                parsed = parse_line(line) if complete and record.endswith("\n") else None
+                parsed = parse_line(line) if complete else None
                 if not parsed:
                     continue
                 ts, flow = parsed
@@ -203,9 +206,14 @@ class Handler(BaseHTTPRequestHandler):
                 }).encode("utf-8"))
                 return
 
-            if path in ("/api/readings", "/api/readings/hour", "/api/logs"):
+            if path in ("/api/readings", "/api/readings/latest", "/api/readings/hour", "/api/logs"):
                 with state_lock:
-                    snapshot = list(modem_logs if path == "/api/logs" else readings)
+                    if path == "/api/readings/latest":
+                        points = list(islice(reversed(readings), 1000))
+                        points.reverse()
+                        snapshot = {"points": points, "total": len(readings)}
+                    else:
+                        snapshot = list(modem_logs if path == "/api/logs" else readings)
                 if path == "/api/readings/hour":
                     end = time.time()
                     start = end - 3600
